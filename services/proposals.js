@@ -260,6 +260,183 @@ async function buildFacilitatingDropAsset(playerId) {
 	};
 }
 
+// Party/asset display for proposal pages. includeAssetExtras / includePartyMeta match viewProposal;
+// admin approval list omits those fields (same HTML, different JSON-only fields).
+async function buildProposalPartiesDisplay(parties, options) {
+	options = options || {};
+	var includeAssetExtras = !!options.includeAssetExtras;
+	var includePartyMeta = !!options.includePartyMeta;
+
+	var partiesDisplay = [];
+	for (var i = 0; i < parties.length; i++) {
+		var party = parties[i];
+		var displayName = await getRegimeDisplayName(party.franchiseId);
+		var usePlural = isPluralName(displayName);
+
+		var assets = [];
+
+		var playerData = [];
+		for (var j = 0; j < party.receives.players.length; j++) {
+			var player = await Player.findById(party.receives.players[j].playerId);
+			var contract = await Contract.findOne({ playerId: party.receives.players[j].playerId });
+			playerData.push({ player: player, contract: contract });
+		}
+		playerData.sort(function(a, b) {
+			return ((b.contract ? b.contract.salary : 0) || 0) - ((a.contract ? a.contract.salary : 0) || 0);
+		});
+
+		for (var j = 0; j < playerData.length; j++) {
+			var player = playerData[j].player;
+			var contract = playerData[j].contract;
+			var playerName = player ? player.name : 'Unknown';
+			var positions = player ? player.positions : [];
+			var playerHref = player && player.slugs && player.slugs[0] ? '/players/' + player.slugs[0] : null;
+
+			if (contract && isRfaRights(contract)) {
+				var rfaAsset = {
+					type: 'rfa',
+					playerName: playerName,
+					href: playerHref,
+					contractInfo: 'RFA rights',
+					positions: positions
+				};
+				if (includeAssetExtras) {
+					rfaAsset.salary = 0;
+				}
+				assets.push(rfaAsset);
+			} else if (contract) {
+				var playerAsset = {
+					type: 'player',
+					playerName: playerName,
+					href: playerHref,
+					contractInfo: formatContractDisplay(contract.salary || 0, contract.startYear, contract.endYear),
+					positions: positions
+				};
+				if (includeAssetExtras) {
+					playerAsset.salary = contract.salary || 0;
+				}
+				assets.push(playerAsset);
+			} else {
+				var noContractAsset = {
+					type: 'player',
+					playerName: playerName,
+					href: playerHref,
+					contractInfo: '(no contract)',
+					positions: positions
+				};
+				if (includeAssetExtras) {
+					noContractAsset.salary = 0;
+				}
+				assets.push(noContractAsset);
+			}
+		}
+
+		var pickData = [];
+		for (var j = 0; j < party.receives.picks.length; j++) {
+			var pick = await Pick.findById(party.receives.picks[j].pickId);
+			if (pick) {
+				var origin = await getRegimeDisplayName(pick.originalFranchiseId);
+				pickData.push({ pick: pick, origin: origin });
+			}
+		}
+		pickData.sort(function(a, b) {
+			if (a.pick.season !== b.pick.season) return a.pick.season - b.pick.season;
+			return a.pick.round - b.pick.round;
+		});
+
+		for (var j = 0; j < pickData.length; j++) {
+			var pick = pickData[j].pick;
+			var origin = pickData[j].origin;
+			var pickAsset = {
+				type: 'pick',
+				pickMain: formatPickMain(pick),
+				pickContext: 'in ' + pick.season + ' (' + origin + ')'
+			};
+			if (includeAssetExtras) {
+				pickAsset.round = pick.round;
+				pickAsset.season = pick.season;
+				pickAsset.pickNumber = pick.pickNumber || null;
+			}
+			assets.push(pickAsset);
+		}
+
+		var cashData = [];
+		for (var j = 0; j < party.receives.cash.length; j++) {
+			var c = party.receives.cash[j];
+			var fromName = await getRegimeDisplayName(c.fromFranchiseId);
+			cashData.push({ cash: c, fromName: fromName });
+		}
+		cashData.sort(function(a, b) { return a.cash.season - b.cash.season; });
+
+		for (var j = 0; j < cashData.length; j++) {
+			var c = cashData[j].cash;
+			var fromName = cashData[j].fromName;
+			var cashAsset = {
+				type: 'cash',
+				cashMain: formatMoney(c.amount),
+				cashContext: 'from ' + fromName + ' in ' + c.season
+			};
+			if (includeAssetExtras) {
+				cashAsset.amount = c.amount;
+				cashAsset.season = c.season;
+			}
+			assets.push(cashAsset);
+		}
+
+		if (assets.length === 0) {
+			assets.push({
+				type: 'nothing',
+				display: 'Nothing'
+			});
+		}
+
+		var facilitatingDrops = [];
+		for (var j = 0; j < (party.facilitatingDrops || []).length; j++) {
+			facilitatingDrops.push(await buildFacilitatingDropAsset(party.facilitatingDrops[j].playerId));
+		}
+
+		var partyDisplay = {
+			regimeName: displayName,
+			usePlural: usePlural,
+			assets: assets,
+			facilitatingDrops: facilitatingDrops
+		};
+		if (includePartyMeta) {
+			partyDisplay.franchiseId = party.franchiseId._id || party.franchiseId;
+			partyDisplay.accepted = party.accepted;
+			partyDisplay.acceptedAt = party.acceptedAt;
+		}
+		partiesDisplay.push(partyDisplay);
+	}
+
+	return partiesDisplay;
+}
+
+function proposalToDeal(parties) {
+	var deal = {};
+	for (var i = 0; i < parties.length; i++) {
+		var party = parties[i];
+		var fId = (party.franchiseId._id || party.franchiseId).toString();
+		deal[fId] = {
+			players: party.receives.players.map(function(p) {
+				return { id: p.playerId.toString() };
+			}),
+			picks: [],
+			drops: (party.facilitatingDrops || []).map(function(drop) {
+				return { id: drop.playerId.toString() };
+			}),
+			cash: party.receives.cash.map(function(c) {
+				return {
+					from: c.fromFranchiseId.toString(),
+					season: c.season,
+					amount: c.amount
+				};
+			})
+		};
+	}
+	return deal;
+}
+
 async function buildDropRequirementResponse(requirement) {
 	var playerIds = requirement.candidates.map(function(candidate) { return candidate.playerId; });
 	var players = await Player.find({ _id: { $in: playerIds } }).select('name positions slugs').lean();
@@ -935,135 +1112,10 @@ async function viewProposal(request, response) {
 		}
 		
 		// Get display data for parties (matching trade history format)
-		var partiesDisplay = [];
-		for (var i = 0; i < proposal.parties.length; i++) {
-			var party = proposal.parties[i];
-			var displayName = await getRegimeDisplayName(party.franchiseId);
-			var usePlural = isPluralName(displayName);
-			
-			// Build unified assets array (same format as trade history)
-			var assets = [];
-			
-			// Players first, sorted by salary desc
-			var playerData = [];
-			for (var j = 0; j < party.receives.players.length; j++) {
-				var player = await Player.findById(party.receives.players[j].playerId);
-				var contract = await Contract.findOne({ playerId: party.receives.players[j].playerId });
-				playerData.push({ player: player, contract: contract });
-			}
-			playerData.sort(function(a, b) {
-				return ((b.contract ? b.contract.salary : 0) || 0) - ((a.contract ? a.contract.salary : 0) || 0);
-			});
-			
-		for (var j = 0; j < playerData.length; j++) {
-			var player = playerData[j].player;
-			var contract = playerData[j].contract;
-			var playerName = player ? player.name : 'Unknown';
-			var positions = player ? player.positions : [];
-			var playerHref = player && player.slugs && player.slugs[0] ? '/players/' + player.slugs[0] : null;
-			
-			if (contract && isRfaRights(contract)) {
-				assets.push({
-					type: 'rfa',
-					playerName: playerName,
-					href: playerHref,
-					contractInfo: 'RFA rights',
-					positions: positions,
-					salary: 0
-				});
-			} else if (contract) {
-				assets.push({
-					type: 'player',
-					playerName: playerName,
-					href: playerHref,
-					contractInfo: formatContractDisplay(contract.salary || 0, contract.startYear, contract.endYear),
-					positions: positions,
-					salary: contract.salary || 0
-				});
-			} else {
-				// No contract found
-				assets.push({
-					type: 'player',
-					playerName: playerName,
-					href: playerHref,
-					contractInfo: '(no contract)',
-					positions: positions,
-					salary: 0
-				});
-			}
-		}
-			
-			// Picks - sorted by season then round
-			var pickData = [];
-			for (var j = 0; j < party.receives.picks.length; j++) {
-				var pick = await Pick.findById(party.receives.picks[j].pickId);
-				if (pick) {
-					var origin = await getRegimeDisplayName(pick.originalFranchiseId);
-					pickData.push({ pick: pick, origin: origin });
-				}
-			}
-			pickData.sort(function(a, b) {
-				if (a.pick.season !== b.pick.season) return a.pick.season - b.pick.season;
-				return a.pick.round - b.pick.round;
-			});
-			
-			for (var j = 0; j < pickData.length; j++) {
-				var pick = pickData[j].pick;
-				var origin = pickData[j].origin;
-				assets.push({
-					type: 'pick',
-					pickMain: formatPickMain(pick),
-					pickContext: 'in ' + pick.season + ' (' + origin + ')',
-					round: pick.round,
-					season: pick.season,
-					pickNumber: pick.pickNumber || null
-				});
-			}
-			
-			// Cash - sorted by season
-			var cashData = [];
-			for (var j = 0; j < party.receives.cash.length; j++) {
-				var c = party.receives.cash[j];
-				var fromName = await getRegimeDisplayName(c.fromFranchiseId);
-				cashData.push({ cash: c, fromName: fromName });
-			}
-			cashData.sort(function(a, b) { return a.cash.season - b.cash.season; });
-			
-			for (var j = 0; j < cashData.length; j++) {
-				var c = cashData[j].cash;
-				var fromName = cashData[j].fromName;
-				assets.push({
-					type: 'cash',
-					cashMain: formatMoney(c.amount),
-					cashContext: 'from ' + fromName + ' in ' + c.season,
-					amount: c.amount,
-					season: c.season
-				});
-			}
-			
-			// Handle empty assets
-			if (assets.length === 0) {
-				assets.push({
-					type: 'nothing',
-					display: 'Nothing'
-				});
-			}
-
-			var facilitatingDrops = [];
-			for (var j = 0; j < (party.facilitatingDrops || []).length; j++) {
-				facilitatingDrops.push(await buildFacilitatingDropAsset(party.facilitatingDrops[j].playerId));
-			}
-			
-			partiesDisplay.push({
-				franchiseId: party.franchiseId._id || party.franchiseId,
-				regimeName: displayName,
-				usePlural: usePlural,
-				accepted: party.accepted,
-				acceptedAt: party.acceptedAt,
-				assets: assets,
-				facilitatingDrops: facilitatingDrops
-			});
-		}
+		var partiesDisplay = await buildProposalPartiesDisplay(proposal.parties, {
+			includeAssetExtras: true,
+			includePartyMeta: true
+		});
 		
 		// Determine what the current user can do
 		var user = request.user;
@@ -1085,28 +1137,7 @@ async function viewProposal(request, response) {
 		var acceptanceWindowActive = acceptanceWindowRemaining !== null && acceptanceWindowRemaining > 0;
 		
 		// Calculate budget impact using shared function
-		// Convert proposal format to deal format: { franchiseId: { players: [{ id }], cash: [{ from, season, amount }] } }
-		var deal = {};
-		for (var i = 0; i < proposal.parties.length; i++) {
-			var party = proposal.parties[i];
-			var fId = (party.franchiseId._id || party.franchiseId).toString();
-			deal[fId] = {
-				players: party.receives.players.map(function(p) {
-					return { id: p.playerId.toString() };
-				}),
-				picks: [],
-				drops: (party.facilitatingDrops || []).map(function(drop) {
-					return { id: drop.playerId.toString() };
-				}),
-				cash: party.receives.cash.map(function(c) {
-					return {
-						from: c.fromFranchiseId.toString(),
-						season: c.season,
-						amount: c.amount
-					};
-				})
-			};
-		}
+		var deal = proposalToDeal(proposal.parties);
 		
 		var hardCapActive = config ? config.isHardCapActive() : false;
 		var budgetImpactData = await budgetHelper.calculateTradeImpact(deal, currentSeason, {
@@ -1451,145 +1482,14 @@ async function listProposalsForApproval(request, response) {
 		for (var i = 0; i < proposals.length; i++) {
 			var proposal = proposals[i];
 			
-			var partiesDisplay = [];
-			for (var j = 0; j < proposal.parties.length; j++) {
-				var party = proposal.parties[j];
-				var displayName = await getRegimeDisplayName(party.franchiseId);
-				var usePlural = isPluralName(displayName);
-				
-				// Build full asset list (same as viewProposal)
-				var assets = [];
-				
-				// Players - sorted by salary desc
-				var playerData = [];
-				for (var k = 0; k < party.receives.players.length; k++) {
-					var player = await Player.findById(party.receives.players[k].playerId);
-					var contract = await Contract.findOne({ playerId: party.receives.players[k].playerId });
-					playerData.push({ player: player, contract: contract });
-				}
-				playerData.sort(function(a, b) {
-					return ((b.contract ? b.contract.salary : 0) || 0) - ((a.contract ? a.contract.salary : 0) || 0);
-				});
-				
-			for (var k = 0; k < playerData.length; k++) {
-				var player = playerData[k].player;
-				var contract = playerData[k].contract;
-				var playerName = player ? player.name : 'Unknown';
-				var positions = player ? player.positions : [];
-				var playerHref = player && player.slugs && player.slugs[0] ? '/players/' + player.slugs[0] : null;
-				
-				if (contract && isRfaRights(contract)) {
-					assets.push({
-						type: 'rfa',
-						playerName: playerName,
-						href: playerHref,
-						contractInfo: 'RFA rights',
-						positions: positions
-					});
-				} else if (contract) {
-					assets.push({
-						type: 'player',
-						playerName: playerName,
-						href: playerHref,
-						contractInfo: formatContractDisplay(contract.salary || 0, contract.startYear, contract.endYear),
-						positions: positions
-					});
-				} else {
-					assets.push({
-						type: 'player',
-						playerName: playerName,
-						href: playerHref,
-						contractInfo: '(no contract)',
-						positions: positions
-					});
-				}
-			}
-				
-				// Picks - sorted by season then round
-				var pickData = [];
-				for (var k = 0; k < party.receives.picks.length; k++) {
-					var pick = await Pick.findById(party.receives.picks[k].pickId);
-					if (pick) {
-						var origin = await getRegimeDisplayName(pick.originalFranchiseId);
-						pickData.push({ pick: pick, origin: origin });
-					}
-				}
-				pickData.sort(function(a, b) {
-					if (a.pick.season !== b.pick.season) return a.pick.season - b.pick.season;
-					return a.pick.round - b.pick.round;
-				});
-				
-				for (var k = 0; k < pickData.length; k++) {
-					var pick = pickData[k].pick;
-					var origin = pickData[k].origin;
-					assets.push({
-						type: 'pick',
-						pickMain: formatPickMain(pick),
-						pickContext: 'in ' + pick.season + ' (' + origin + ')'
-					});
-				}
-				
-				// Cash - sorted by season
-				var cashData = [];
-				for (var k = 0; k < party.receives.cash.length; k++) {
-					var c = party.receives.cash[k];
-					var fromName = await getRegimeDisplayName(c.fromFranchiseId);
-					cashData.push({ cash: c, fromName: fromName });
-				}
-				cashData.sort(function(a, b) { return a.cash.season - b.cash.season; });
-				
-				for (var k = 0; k < cashData.length; k++) {
-					var c = cashData[k].cash;
-					var fromName = cashData[k].fromName;
-					assets.push({
-						type: 'cash',
-						cashMain: formatMoney(c.amount),
-						cashContext: 'from ' + fromName + ' in ' + c.season
-					});
-				}
-				
-				// Handle empty assets
-				if (assets.length === 0) {
-					assets.push({ type: 'nothing', display: 'Nothing' });
-				}
-
-				var facilitatingDrops = [];
-				for (var k = 0; k < (party.facilitatingDrops || []).length; k++) {
-					facilitatingDrops.push(await buildFacilitatingDropAsset(party.facilitatingDrops[k].playerId));
-				}
-				
-				partiesDisplay.push({
-					regimeName: displayName,
-					usePlural: usePlural,
-					assets: assets,
-					facilitatingDrops: facilitatingDrops
-				});
-			}
+			var partiesDisplay = await buildProposalPartiesDisplay(proposal.parties, {
+				includeAssetExtras: false,
+				includePartyMeta: false
+			});
 			
 			var finalAcceptedAt = proposal.getFinalAcceptedAt();
 			
-			// Calculate budget impact
-			var deal = {};
-			for (var j = 0; j < proposal.parties.length; j++) {
-				var party = proposal.parties[j];
-				var fId = (party.franchiseId._id || party.franchiseId).toString();
-				deal[fId] = {
-					players: party.receives.players.map(function(p) {
-						return { id: p.playerId.toString() };
-					}),
-					picks: [],
-					drops: (party.facilitatingDrops || []).map(function(drop) {
-						return { id: drop.playerId.toString() };
-					}),
-					cash: party.receives.cash.map(function(c) {
-						return {
-							from: c.fromFranchiseId.toString(),
-							season: c.season,
-							amount: c.amount
-						};
-					})
-				};
-			}
+			var deal = proposalToDeal(proposal.parties);
 			var budgetImpactData = await budgetHelper.calculateTradeImpact(deal, currentSeason, {
 				hardCapActive: hardCapActive
 			});
