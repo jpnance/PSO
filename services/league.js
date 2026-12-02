@@ -12,7 +12,7 @@ var Season = require('../models/Season');
 var standingsHelper = require('../helpers/standings');
 var scheduleHelper = require('../helpers/schedule');
 var transactionService = require('./transaction');
-var { getPositionIndex, shortenPlayerName, formatMoney, ordinal, isPluralName } = require('../helpers/view');
+var { getPositionIndex, shortenPlayerName, formatMoney, formatContractYears, ordinal, isPluralName } = require('../helpers/view');
 var { formatPickMain } = require('../helpers/formatPick');
 var { isRfaRights, isPending, isSigned } = require('../helpers/contract');
 var { getRegime, getRegimeName, buildRegimeMap } = require('../helpers/regime');
@@ -29,6 +29,20 @@ function isPast(date) {
 	if (!date) return false;
 	// Dates are stored as actual deadline timestamps, simple comparison works
 	return new Date() >= new Date(date);
+}
+
+function sortGamesForUser(games, userName) {
+	if (!userName || !games) return games;
+	if (games.some(function(g) { return g.type === 'championship' || g.type === 'thirdPlace'; })) {
+		return games;
+	}
+	return games.slice().sort(function(a, b) {
+		var aHasUser = a.away.name === userName || a.home.name === userName;
+		var bHasUser = b.away.name === userName || b.home.name === userName;
+		if (aHasUser && !bHasUser) return -1;
+		if (!aHasUser && bHasUser) return 1;
+		return 0;
+	});
 }
 
 function formatRelativeDate(date) {
@@ -711,6 +725,9 @@ async function overview(request, response) {
 			}
 		}
 		
+		var hasSchedule = scheduleData && scheduleData.sections && scheduleData.sections.length > 0;
+		var hasStandings = standingsData && standingsData.standings && standingsData.standings.length > 0;
+		
 		response.render('league', { 
 			currentSeason: currentSeason,
 			standings: standingsData,
@@ -721,7 +738,10 @@ async function overview(request, response) {
 			phase: phase,
 			phaseName: phaseName,
 			upcomingEvents: upcomingEvents,
-			activePage: 'league'
+			activePage: 'league',
+			hasSchedule: hasSchedule,
+			hasStandings: hasStandings,
+			sortGamesForUser: sortGamesForUser
 		});
 	} catch (err) {
 		console.error(err);
@@ -764,6 +784,131 @@ async function getFranchiseSeasonHistory(franchiseId) {
 	});
 	
 	return history;
+}
+
+// View-model for franchise.pug (moved from inline Pug for readability).
+function buildFranchiseViewModel(franchise, seasonHistory, phase, isOwner, currentSeason) {
+	var regimeHistory = [];
+	if (franchise.regimes && seasonHistory) {
+		franchise.regimes.forEach(function(r) {
+			var regimeSeasons = seasonHistory.filter(function(s) {
+				return s.season >= r.startSeason && (r.endSeason === null || s.season <= r.endSeason);
+			});
+			var regimeChamps = regimeSeasons.filter(function(s) { return s.isChampion; });
+			var regimePlayoffApps = regimeSeasons.filter(function(s) { return s.madePlayoffs; }).length;
+			var regimeWins = regimeSeasons.reduce(function(sum, s) { return sum + s.wins; }, 0);
+			var regimeLosses = regimeSeasons.reduce(function(sum, s) { return sum + s.losses; }, 0);
+			regimeHistory.push({
+				displayName: r.displayName,
+				owners: r.sortedOwnerNames,
+				startSeason: r.startSeason,
+				endSeason: r.endSeason,
+				seasons: regimeSeasons,
+				championships: regimeChamps,
+				playoffAppearances: regimePlayoffApps,
+				wins: regimeWins,
+				losses: regimeLosses,
+				isCurrent: r.endSeason === null
+			});
+		});
+	}
+
+	var franchiseChampionships = [];
+	var franchiseTotalWins = 0;
+	var franchiseTotalLosses = 0;
+	var franchisePlayoffAppearances = 0;
+	if (regimeHistory) {
+		regimeHistory.forEach(function(r) {
+			r.championships.forEach(function(c) { franchiseChampionships.push(c); });
+			franchiseTotalWins += r.wins;
+			franchiseTotalLosses += r.losses;
+			franchisePlayoffAppearances += r.playoffAppearances || 0;
+		});
+	}
+
+	var mostRecentSeason = seasonHistory && seasonHistory.length > 0 ? seasonHistory[0] : null;
+	var isCurrentChampion = mostRecentSeason && mostRecentSeason.isChampion;
+	var currentRegime = regimeHistory ? regimeHistory.find(function(r) { return r.isCurrent; }) : null;
+
+	var championsWithRegimes = [];
+	if (regimeHistory) {
+		regimeHistory.forEach(function(r) {
+			r.championships.forEach(function(c) {
+				championsWithRegimes.push({ season: c.season, regime: r.displayName });
+			});
+		});
+		championsWithRegimes.sort(function(a, b) { return a.season - b.season; });
+	}
+
+	var rosterByPosition = {};
+	var positionKeys = [];
+	var rosterOrder = ['QB', 'RB', 'WR', 'TE', 'DL', 'LB', 'DB', 'K'];
+	var offseasonPhases = ['dead-period', 'early-offseason', 'pre-season'];
+	var showRfa = offseasonPhases.indexOf(phase) !== -1 && franchise.rfaRights && franchise.rfaRights.length > 0;
+	franchise.roster.forEach(function(player) {
+		var positions = player.positions && player.positions.length ? player.positions : ['Unknown'];
+		player.expiring = (Number(player.endYear) === Number(currentSeason)) ? 'true' : 'false';
+		if (!isOwner) player.markedForCut = false;
+		player.playerId = player._id;
+		player.salary = formatMoney(player.salary);
+		player.contract = formatContractYears(player.startYear, player.endYear);
+		positions.forEach(function(pos) {
+			if (!rosterByPosition[pos]) {
+				rosterByPosition[pos] = [];
+				positionKeys.push(pos);
+			}
+			rosterByPosition[pos].push(player);
+		});
+	});
+	positionKeys.sort(function(a, b) {
+		var idxA = rosterOrder.indexOf(a);
+		var idxB = rosterOrder.indexOf(b);
+		if (idxA === -1) idxA = 99;
+		if (idxB === -1) idxB = 99;
+		return idxA - idxB;
+	});
+	positionKeys.forEach(function(key) {
+		rosterByPosition[key].sort(function(a, b) {
+			return a.name.localeCompare(b.name);
+		});
+	});
+	if (showRfa) {
+		rosterByPosition.RFA = franchise.rfaRights.slice().sort(function(a, b) {
+			var posA = a.positions && a.positions[0] ? rosterOrder.indexOf(a.positions[0]) : 99;
+			var posB = b.positions && b.positions[0] ? rosterOrder.indexOf(b.positions[0]) : 99;
+			if (posA === -1) posA = 99;
+			if (posB === -1) posB = 99;
+			if (posA !== posB) return posA - posB;
+			return a.name.localeCompare(b.name);
+		});
+		positionKeys.push('RFA');
+	}
+
+	var availablePicks = franchise.picks.filter(function(p) { return p.status === 'available'; });
+	var picksBySeason = {};
+	availablePicks.forEach(function(p) {
+		if (!picksBySeason[p.season]) picksBySeason[p.season] = [];
+		picksBySeason[p.season].push(p);
+	});
+	var pickSeasons = [currentSeason, currentSeason + 1, currentSeason + 2].filter(function(s) {
+		return picksBySeason[s];
+	});
+
+	return {
+		regimeHistory: regimeHistory,
+		franchiseChampionships: franchiseChampionships,
+		franchiseTotalWins: franchiseTotalWins,
+		franchiseTotalLosses: franchiseTotalLosses,
+		franchisePlayoffAppearances: franchisePlayoffAppearances,
+		isCurrentChampion: isCurrentChampion,
+		currentRegime: currentRegime,
+		championsWithRegimes: championsWithRegimes,
+		rosterByPosition: rosterByPosition,
+		positionKeys: positionKeys,
+		showRfa: showRfa,
+		picksBySeason: picksBySeason,
+		pickSeasons: pickSeasons
+	};
 }
 
 async function franchiseDetail(request, response) {
@@ -866,6 +1011,8 @@ async function franchiseDetail(request, response) {
 			data.roster.forEach(function(p) { p.pendingEndYear = null; });
 		}
 		
+		var franchiseView = buildFranchiseViewModel(data, seasonHistory, phase, isOwner, currentSeason);
+		
 		response.render('franchise', { 
 			franchise: data, 
 			currentSeason: currentSeason, 
@@ -883,7 +1030,20 @@ async function franchiseDetail(request, response) {
 			contractsDue: config ? config.contractsDue : null,
 			seasonHistory: seasonHistory,
 			scheduleData: scheduleData,
-			standingsMap: standingsMap
+			standingsMap: standingsMap,
+			regimeHistory: franchiseView.regimeHistory,
+			franchiseChampionships: franchiseView.franchiseChampionships,
+			franchiseTotalWins: franchiseView.franchiseTotalWins,
+			franchiseTotalLosses: franchiseView.franchiseTotalLosses,
+			franchisePlayoffAppearances: franchiseView.franchisePlayoffAppearances,
+			isCurrentChampion: franchiseView.isCurrentChampion,
+			currentRegime: franchiseView.currentRegime,
+			championsWithRegimes: franchiseView.championsWithRegimes,
+			rosterByPosition: franchiseView.rosterByPosition,
+			positionKeys: franchiseView.positionKeys,
+			showRfa: franchiseView.showRfa,
+			picksBySeason: franchiseView.picksBySeason,
+			pickSeasons: franchiseView.pickSeasons
 		});
 	} catch (err) {
 		console.error(err);

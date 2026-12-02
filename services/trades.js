@@ -7,6 +7,7 @@ var LeagueConfig = require('../models/LeagueConfig');
 var formatPick = require('../helpers/formatPick');
 var { formatMoney, formatContractYears, formatContractDisplay, isPluralName } = require('../helpers/view');
 var { getRegimeName, buildRegimeMap } = require('../helpers/regime');
+var tradeHistoryQuery = require('../helpers/trade-history-query');
 
 
 function formatPickNumber(pickNumber, teamsPerRound) {
@@ -775,6 +776,14 @@ async function tradeHistory(request, response) {
 	});
 	var availableSeasons = Array.from(seasonSet).sort(function(a, b) { return b - a; }); // newest first
 	
+	var hasAnyFilter = tradeHistoryQuery.tradeHistoryHasAnyFilter(
+		filterPeople, filterRegimes, filterFranchises, filterAssetTypes, filterPickRounds, filterPositions, filterSeasons
+	);
+	var baseQuery = tradeHistoryQuery.buildTradeHistoryQuery(
+		filterPeople, filterRegimes, filterFranchises, filterAssetTypes, filterPickRounds, filterPositions, filterSeasons,
+		showPastPeople, showPastRegimes
+	);
+	
 	response.render('trade-history', {
 		trades: displayTrades,
 		totalTrades: trades.length,
@@ -801,7 +810,12 @@ async function tradeHistory(request, response) {
 		pastRegimes: regimesData.past,
 		showPastRegimes: showPastRegimes,
 		franchises: franchisesData,
-		activePage: 'trades'
+		activePage: 'trades',
+		toggle: tradeHistoryQuery.tradeFilterToggle,
+		toggleNum: tradeHistoryQuery.tradeFilterToggleNum,
+		buildQuery: tradeHistoryQuery.buildTradeHistoryQuery,
+		hasAnyFilter: hasAnyFilter,
+		baseQuery: baseQuery
 	});
 }
 

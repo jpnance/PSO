@@ -10,23 +10,6 @@ block styles
 	link(rel='stylesheet' href='/css/league.css')
 
 block content
-	-
-		var hasSchedule = schedule && schedule.sections && schedule.sections.length > 0;
-		var hasStandings = standings && standings.standings && standings.standings.length > 0;
-		function sortGamesForUser(games, userName) {
-			if (!userName || !games) return games;
-			if (games.some(function(g) { return g.type === 'championship' || g.type === 'thirdPlace'; })) {
-				return games;
-			}
-			return games.slice().sort(function(a, b) {
-				var aHasUser = a.away.name === userName || a.home.name === userName;
-				var bHasUser = b.away.name === userName || b.home.name === userName;
-				if (aHasUser && !bHasUser) return -1;
-				if (!aHasUser && bHasUser) return 1;
-				return 0;
-			});
-		}
-
 	div.container-fluid.py-4
 		div.page-header.page-header--centered
 			h1 League Overview
