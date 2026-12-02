@@ -3,6 +3,7 @@ var Game = require('../models/Game');
 var Regime = require('../models/Regime');
 var Season = require('../models/Season');
 var tiebreaker = require('../helpers/tiebreaker');
+var { isGameComplete } = require('../helpers/game');
 
 /**
  * Get standings for a season, reading from the Season model
@@ -165,7 +166,7 @@ async function computeStandingsFromGames(season) {
 		var awayId = game.away.franchiseId;
 		var homeId = game.home.franchiseId;
 		
-		if (game.type === 'regular' && game.away.score != null && game.home.score != null) {
+		if (game.type === 'regular' && isGameComplete(game)) {
 			gamesWithScores++;
 			teams[awayId].pointsFor += game.away.score;
 			teams[awayId].pointsAgainst += game.home.score;
@@ -204,8 +205,8 @@ async function computeStandingsFromGames(season) {
 		}
 		
 		// Playoff games
-		if (['semifinal', 'thirdPlace', 'championship'].includes(game.type) && 
-			game.away.score != null && game.home.score != null) {
+		if (['semifinal', 'thirdPlace', 'championship'].includes(game.type) &&
+			isGameComplete(game)) {
 			teams[awayId].playoffPointsFor += game.away.score;
 			teams[awayId].playoffPointsAgainst += game.home.score;
 			teams[homeId].playoffPointsFor += game.home.score;

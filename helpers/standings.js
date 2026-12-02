@@ -4,6 +4,7 @@
 var Season = require('../models/Season');
 var Game = require('../models/Game');
 var tiebreaker = require('./tiebreaker');
+var { isGameComplete } = require('./game');
 
 /**
  * Get standings for a season (for homepage widget)
@@ -97,7 +98,7 @@ async function computeFromGames(season) {
 		var awayId = game.away.franchiseId;
 		var homeId = game.home.franchiseId;
 		
-		if (game.type === 'regular' && game.away.score != null && game.home.score != null) {
+		if (game.type === 'regular' && isGameComplete(game)) {
 			gamesWithScores++;
 			owners[awayId].pointsFor += game.away.score;
 			owners[awayId].pointsAgainst += game.home.score;
@@ -117,8 +118,8 @@ async function computeFromGames(season) {
 		}
 		
 		// Playoff games
-		if (['semifinal', 'thirdPlace', 'championship'].includes(game.type) && 
-			game.away.score != null && game.home.score != null) {
+		if (['semifinal', 'thirdPlace', 'championship'].includes(game.type) &&
+			isGameComplete(game)) {
 			owners[awayId].playoffPointsFor += game.away.score;
 			owners[awayId].playoffPointsAgainst += game.home.score;
 			owners[homeId].playoffPointsFor += game.home.score;
