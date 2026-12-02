@@ -1,0 +1,204 @@
+//- Title breadcrumbs
+//- Usage: +title('Page Name') → "Page Name « Primetime Soap Operas"
+//- Usage: +title('Sub Page', 'Section') → "Sub Page « Section « Primetime Soap Operas"
+mixin title(...breadcrumbs)
+	title
+		each breadcrumb in breadcrumbs
+			| #{breadcrumb} &laquo;
+			|
+		| Primetime Soap Operas
+
+//- Display a win-loss-tie record
+mixin record(record)
+	| #{record.wins}-#{record.losses}
+	if record.ties
+		| -#{record.ties}
+
+//- Position badge with color styling
+//- Usage: +positionBadge(player.positions) or +positionBadge(['QB'])
+mixin positionBadge(positions)
+	if positions && positions.length
+		- var sorted = sortedPositions(positions)
+		span.position-badge
+			each pos in sorted
+				span.position-badge__segment(class='pos-' + pos)= pos
+
+//- Status badge for trade proposals and other statuses
+//- Usage: +statusBadge('pending') or +statusBadge(proposal.status)
+mixin statusBadge(status, displayText)
+	span.status-badge(class='status-' + status)= displayText || status
+
+//- Player chip - compact player card with position coloring
+//- Usage: +playerChip({ name, positions, detail?, href?, variant? })
+//- Variants: 'default', 'rfa'
+mixin playerChip(opts)
+	- var posClass = opts.positions && opts.positions.length ? 'pos-' + sortedPositions(opts.positions)[0] : ''
+	- var variantClass = opts.variant === 'rfa' ? 'player-chip--rfa' : (opts.variant === 'cut' ? 'player-chip--cut' : '')
+	if opts.href
+		a.player-chip(href=opts.href class=posClass + ' ' + variantClass)
+			div.player-chip__content
+				div.player-chip__name= opts.name
+				if opts.variant === 'cut' && opts.salary !== undefined && opts.recovered !== undefined
+					div.player-chip__detail
+						span.player-chip__salary-cut= formatMoney(opts.salary)
+						span.player-chip__recovered= '+' + formatMoney(opts.recovered)
+				else if opts.detail
+					div.player-chip__detail= opts.detail
+			+positionBadge(opts.positions)
+	else
+		div.player-chip(class=posClass + ' ' + variantClass)
+			div.player-chip__content
+				div.player-chip__name= opts.name
+				if opts.variant === 'cut' && opts.salary !== undefined && opts.recovered !== undefined
+					div.player-chip__detail
+						span.player-chip__salary-cut= formatMoney(opts.salary)
+						span.player-chip__recovered= '+' + formatMoney(opts.recovered)
+				else if opts.detail
+					div.player-chip__detail= opts.detail
+			+positionBadge(opts.positions)
+
+//- Player table - position-grouped player list in colored containers
+//- Usage: +playerTable(playersByPosition, positionKeys, options?)
+//- Options: { columns: ['salary', 'contract'] } — fields to show as aligned columns
+mixin playerTableGroup(posKey, players, cols, dataAttrs, opts)
+	- var isRfa = posKey === 'RFA'
+	- var showCutToggle = opts && opts.showCutToggle && !isRfa
+	- var showCutMarks = opts && opts.showCutMarks && !isRfa
+	- var groupPosClass = isRfa ? 'player-table__group--rfa' : 'pos-' + posKey.split('/')[0]
+	div.player-table__group(class=groupPosClass)
+		table.player-table__body
+			tr.player-table__group-header
+				th(colspan=1 + cols.length)= posKey
+			each player in players
+				- var attrs = {}
+				if dataAttrs
+					each attr in dataAttrs
+						- attrs['data-' + attr] = player[attr]
+				- var rowClass = player.markedForCut ? 'player-table__row player-table__row--marked-for-cut' : 'player-table__row'
+				tr(class=rowClass)&attributes(attrs)
+					td.player-table__name
+						if showCutToggle
+							button.player-table__cut-toggle(type='button' data-player-id=player._id class=player.markedForCut ? 'player-table__cut-toggle--active' : '' title=player.markedForCut ? 'Unmark for cut' : 'Mark for cut')
+								i.fa.fa-scissors
+						span.player-table__name-text
+							if player.slug
+								a(href='/players/' + player.slug)= player.name
+							else
+								= player.name
+						if isRfa || (player.positions && player.positions.length > 1)
+							| 
+							+positionBadge(player.positions)
+						if showCutToggle || (showCutMarks && player.markedForCut)
+							span.player-table__recoverable= '+' + formatMoney(player.recoverable)
+					each col in cols
+						td.player-table__detail(class='player-table__detail--' + col)
+							if col === 'contract' && opts && opts.showContractPicker && player.contract === 'pending'
+								span.player-table__detail-text
+									span.contract-picker(data-player-id=player.playerId || player._id class=opts.contractsReadonly ? 'contract-picker--readonly' : '')
+										- var pendingEnd = parseInt(player.pendingEndYear, 10) || 0
+										each years in [1, 2, 3]
+											- var endYear = opts.currentSeason + years - 1
+											button.contract-picker__btn(type='button' data-years=years title=years + '-year contract (' + opts.currentSeason + '–' + endYear + ')' class=pendingEnd === endYear ? 'contract-picker__btn--active' : '')= years
+							else
+								span.player-table__detail-text= player[col]
+
+mixin playerTable(playersByPosition, positionKeys, opts)
+	- opts = opts || {}
+	- var cols = opts.columns || []
+	- var dataAttrs = opts.dataAttrs || null
+	- var variantClass = opts.variant === 'rfa' ? 'player-table--rfa' : ''
+	if opts.twoCol
+		div.row
+			div.col-md-6
+				div.player-table
+					each posKey, i in positionKeys
+						if i % 2 === 0
+							+playerTableGroup(posKey, playersByPosition[posKey], cols, dataAttrs, opts)
+			div.col-md-6
+				div.player-table
+					each posKey, i in positionKeys
+						if i % 2 === 1
+							+playerTableGroup(posKey, playersByPosition[posKey], cols, dataAttrs, opts)
+	else
+		div.player-table(class=variantClass)
+			each posKey in positionKeys
+				+playerTableGroup(posKey, playersByPosition[posKey], cols, dataAttrs, opts)
+
+//- Alert banner with icon as bullet point
+//- Usage: +alertBanner('warning', 'fa-refresh', 'Simple message')
+//- Or with block: +alertBanner('success', 'fa-check') followed by indented content
+mixin alertBanner(type, icon, text)
+	div.alert(class='alert-' + type).d-flex.align-items-start
+		i.fa(class=icon).mr-2.mt-1.flex-shrink-0
+		span
+			if text
+				| #{text}
+			else
+				block
+
+//- Sequential navigation with arrows
+//- Usage: +sequentialNav({ items, current, urlPattern, quickItems?, jumpLabel?, labelFn?, urlSuffix? })
+//- Or: +sequentialNav({ prev, next, current, urlPattern, labelFn? }) for simple prev/next
+//- Without quickItems: dropdown in center between arrows
+//- With quickItems: pills in center, optional jump dropdown on left
+mixin sequentialNav(opts)
+	- var items = opts.items || []
+	- var current = opts.current
+	- var urlPattern = opts.urlPattern !== undefined ? opts.urlPattern : '?value='
+	- var urlSuffix = opts.urlSuffix || ''
+	- var quickItems = opts.quickItems || null
+	- var jumpLabel = opts.jumpLabel || null
+	- var labelFn = opts.labelFn || function(v) { return v }
+	- var reverseDropdown = opts.reverseDropdown || false
+	-
+		// Support direct prev/next or calculate from items
+		var prevItem, nextItem;
+		if (opts.prev !== undefined || opts.next !== undefined) {
+			prevItem = opts.prev;
+			nextItem = opts.next;
+		} else {
+			var currentIdx = items.indexOf(current);
+			prevItem = currentIdx > 0 ? items[currentIdx - 1] : null;
+			nextItem = currentIdx < items.length - 1 ? items[currentIdx + 1] : null;
+		}
+		// Items not in quickItems (for jump dropdown)
+		var jumpItems = quickItems ? items.filter(function(i) { return quickItems.indexOf(i) === -1 }) : []
+		// Items for dropdown display (optionally reversed)
+		var dropdownItems = reverseDropdown ? items.slice().reverse() : items
+		// Helper to build URL
+		var buildUrl = function(item) { return urlPattern + item + urlSuffix }
+		// Simple mode: no items, just prev/next
+		var simpleMode = items.length === 0 && (opts.prev !== undefined || opts.next !== undefined)
+	div.seq-nav
+		if simpleMode
+			//- Mode: simple prev/next with optional current label (prev/next are full URLs)
+			a.seq-nav__arrow(href=prevItem ? prevItem : null class=(!prevItem ? 'seq-nav__arrow--disabled' : ''))
+				span ‹
+			if current
+				span.seq-nav__current= labelFn(current)
+			a.seq-nav__arrow(href=nextItem ? nextItem : null class=(!nextItem ? 'seq-nav__arrow--disabled' : ''))
+				span ›
+		else if quickItems
+			//- Mode: pills with optional jump dropdown (inside arrows)
+			a.seq-nav__arrow(href=prevItem != null ? buildUrl(prevItem) : null class=(prevItem == null ? 'seq-nav__arrow--disabled' : ''))
+				span ‹
+			if jumpLabel && jumpItems.length > 0
+				- var jumpActive = jumpItems.indexOf(current) !== -1
+				select.seq-nav__jump(class=(jumpActive ? 'seq-nav__jump--active' : '') onchange='if(this.value) window.location.href="' + urlPattern + '"+this.value+"' + urlSuffix + '"')
+					option(value='' selected=!jumpActive)= jumpLabel
+					each item in jumpItems
+						option(value=item selected=(item === current))= labelFn(item)
+			each item in quickItems
+				a.seq-nav__pill(href=buildUrl(item) class=(item === current ? 'seq-nav__pill--active' : ''))= labelFn(item)
+			a.seq-nav__arrow(href=nextItem != null ? buildUrl(nextItem) : null class=(nextItem == null ? 'seq-nav__arrow--disabled' : ''))
+				span ›
+		else
+			//- Mode: dropdown in center
+			a.seq-nav__arrow(href=prevItem != null ? buildUrl(prevItem) : null class=(prevItem == null ? 'seq-nav__arrow--disabled' : ''))
+				span ‹
+			select.seq-nav__dropdown(onchange='if(this.value) window.location.href="' + urlPattern + '"+this.value+"' + urlSuffix + '"')
+				each item in dropdownItems
+					option(value=item selected=(item === current))= labelFn(item)
+			a.seq-nav__arrow(href=nextItem != null ? buildUrl(nextItem) : null class=(nextItem == null ? 'seq-nav__arrow--disabled' : ''))
+				span ›
+

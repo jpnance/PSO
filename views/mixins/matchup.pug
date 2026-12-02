@@ -1,0 +1,82 @@
+//- Matchup component - displays a game between two teams
+//- Usage: +matchup(game) or +matchup(game, { label: 'Semifinal 1' })
+//- Game: { away: { name, score, record, seed, subtitle, won }, home: {...}, type }
+//- Types: regular, semifinal, championship, thirdPlace
+//- Options: label (string) - display a label above the matchup
+//- subtitle: optional secondary text (e.g., regime name when showing franchise names)
+mixin matchup(game, opts)
+	- var options = opts || {}
+	- var gameType = game.type || 'regular'
+	- var hasScores = game.away.score != null && game.home.score != null
+	- var hasSubtitle = game.away.subtitle || game.home.subtitle
+	div.matchup(class='matchup--' + gameType class=hasSubtitle ? 'matchup--has-subtitle' : '')
+		if options.label
+			div.matchup__label= options.label
+		div.matchup__teams
+			div.matchup__team(class={ 'matchup__team--winner': game.away.won, 'matchup__team--loser': game.home.won })
+				div.matchup__team-info
+					if game.away.seed
+						span.matchup__seed ##{game.away.seed}
+					div.matchup__team-name-group
+						span.matchup__name= game.away.name
+						if game.away.record
+							span.matchup__record (#{game.away.record})
+						if game.away.subtitle
+							span.matchup__subtitle= game.away.subtitle
+				if hasScores
+					div.matchup__result
+						span.matchup__score= formatPoints(game.away.score)
+						i.fa.fa-chevron-left.matchup__chevron
+			div.matchup__team(class={ 'matchup__team--winner': game.home.won, 'matchup__team--loser': game.away.won })
+				div.matchup__team-info
+					if game.home.seed
+						span.matchup__seed ##{game.home.seed}
+					div.matchup__team-name-group
+						span.matchup__name= game.home.name
+						if game.home.record
+							span.matchup__record (#{game.home.record})
+						if game.home.subtitle
+							span.matchup__subtitle= game.home.subtitle
+				if hasScores
+					div.matchup__result
+						span.matchup__score= formatPoints(game.home.score)
+						i.fa.fa-chevron-left.matchup__chevron
+
+//- Season result tile - small square indicating playoff finish or custom color
+//- Usage: +seasonTile(result) or +seasonTile(result, { href: '/schedule/2024', size: 'sm', color: '#abc' })
+//- Result: { season, wins?, losses?, playoffFinish?, madePlayoffs? }
+//- Options:
+//-   href — makes it a link
+//-   size — 'sm' (10px), 'lg' (18px), or default (14px)
+//-   color — override background color
+//-   title — override tooltip text
+//-   class — additional CSS classes (string)
+//-   data — object of data-* attributes (e.g., { franchise: '1' } → data-franchise="1")
+mixin seasonTile(result, opts)
+	- var options = opts || {}
+	- var tileClass = 'season-tile'
+	- var inlineStyle = null
+	if options.color
+		- inlineStyle = 'background-color: ' + options.color
+	else
+		- if (result.playoffFinish === 'champion') tileClass += ' season-tile--champ'
+		- else if (result.playoffFinish === 'runner-up') tileClass += ' season-tile--second'
+		- else if (result.playoffFinish === 'third-place') tileClass += ' season-tile--third'
+		- else if (result.madePlayoffs) tileClass += ' season-tile--playoffs'
+	- if (options.size) tileClass += ' season-tile--' + options.size
+	- if (options.class) tileClass += ' ' + options.class
+	-
+		var titleText = options.title;
+		if (!titleText) {
+			if (result.wins != null && result.losses != null) {
+				titleText = result.season + ': ' + result.wins + '-' + result.losses;
+			} else {
+				titleText = String(result.season);
+			}
+		}
+		var dataAttrs = options.data || {};
+	if options.href
+		a(href=options.href title=titleText class=tileClass style=inlineStyle)&attributes({'data-franchise': dataAttrs.franchise})
+	else
+		span(title=titleText class=tileClass style=inlineStyle)&attributes({'data-franchise': dataAttrs.franchise})
+
