@@ -24,6 +24,10 @@ var testFiles = [
 	'inference/contract-term.test.js',
 	'inference/ambiguity.test.js',
 	
+	// Web layer
+	'smoke.js',
+	'view-helpers.test.js',
+	
 	// Existing tests (require DB)
 	// 'trade.js',
 	// 'tiebreaker.js',
