@@ -1,25 +1,12 @@
 const dotenv = require('dotenv').config({ path: '/app/.env' });
+const PSO = require('../../config/pso');
 
 const mongoose = require('mongoose');
 mongoose.connect(process.env.MONGODB_URI);
 
 const Game = require('../models/Game');
 
-// Regime mapping: normalize historical franchise names
-const regimeMapping = {
-	'Brett/Luke': 'Luke',
-	'Jake/Luke': 'Luke',
-	'James/Charles': 'Charles',
-	'John/Zach': 'John',
-	'Koci': 'Koci/Mueller',
-	'Mitch/Mike': 'Mitch',
-	'Pat/Quinn': 'Patrick',
-	'Schex/Jeff': 'Schex',
-	'Syed/Kuan': 'Syed',
-	'Syed/Terence': 'Syed'
-};
-
-const regimeSwitchBranches = Object.entries(regimeMapping).map(([from, to]) => ({
+const regimeSwitchBranches = Object.entries(PSO.regimes).map(([from, to]) => ({
 	case: { $eq: ['$winner.name', from] },
 	then: to
 }));
