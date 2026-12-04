@@ -1,0 +1,117 @@
+//- Shared Pug mixins for PSO views
+
+//- Timeline salary/contract display for player transaction history
+//- Usage: +timelineSalary(entry) or +timelineSalary(entry, { prefix: 'Expired:', expired: true })
+mixin timelineSalary(entry, opts)
+	- var options = opts || {}
+	if entry.salary
+		br
+		span(class=options.expired ? 'player-timeline__contract-expired' : 'player-timeline__salary')
+			if options.prefix
+				| #{options.prefix} 
+			= formatMoney(entry.salary)
+			if entry.endYear
+				|  · #{formatContractYears(entry.startYear, entry.endYear)}
+
+//- Player timeline entry - renders a single transaction in the player history
+//- Usage: +timelineEntry(entry)
+mixin timelineEntry(entry)
+	- var ts = entry.timestamp ? new Date(entry.timestamp) : null
+	//- Seeded/inferred timestamps use exactly :33.000 UTC; real events can land on :33 with sub-second precision (e.g. trade #842).
+	- var isInferred = ts && ts.getUTCSeconds() === 33 && ts.getUTCMilliseconds() === 0
+	- var showDate = entry.timestamp && !isInferred
+	- var categoryClass = 'player-timeline__entry--' + transactionCategory(entry.type)
+	- var icons = { 'trade': 'fa-exchange', 'fa-pickup': 'fa-plus', 'fa-cut': 'fa-scissors', 'draft-select': 'fa-graduation-cap', 'expansion-draft-protect': 'fa-shield', 'expansion-draft-select': 'fa-users', 'auction-ufa': 'fa-gavel', 'auction-rfa-matched': 'fa-gavel', 'auction-rfa-unmatched': 'fa-gavel', 'rfa-rights-conversion': 'fa-refresh', 'rfa-rights-lapsed': 'fa-hourglass-end', 'contract': 'fa-file-text-o', 'contract-expiry': 'fa-calendar-times-o', 'rfa-unknown': 'fa-question-circle' }
+	- var icon = icons[entry.type] || 'fa-circle'
+	div.player-timeline__entry(class=categoryClass)
+		div.player-timeline__icon
+			i.fa(class=icon)
+		div.player-timeline__content
+			div.player-timeline__main
+				if entry.type === 'trade'
+					if entry.tradeId
+						a(href='/trades/' + entry.tradeId)
+							if entry.fromRegime && entry.toRegime
+								| #{entry.fromRegime} → #{entry.toRegime}
+							else
+								| Traded
+					else
+						span
+							if entry.fromRegime && entry.toRegime
+								| #{entry.fromRegime} → #{entry.toRegime}
+							else
+								| Traded
+				else if entry.type === 'draft-select'
+					if entry.draftSeason
+						a(href='/draft/' + entry.draftSeason) Drafted by #{entry.regime}
+					else
+						span Drafted by #{entry.regime}
+					if entry.pickNumber
+						span.player-timeline__pick  · Pick #{formatPickNumber(entry.pickNumber, entry.teamsPerRound)}
+					+timelineSalary(entry)
+				else if entry.type === 'fa-cut'
+					span
+						if entry.isOffseason
+							| Cut by #{entry.regime}
+						else
+							| Released by #{entry.regime}
+						if entry.facilitatedTradeId
+							|  for 
+							a(href='/trades/' + entry.facilitatedTradeId) Trade ##{entry.facilitatedTradeId}
+					if entry.salary && entry.buyOuts && entry.buyOuts.length > 0
+						br
+						span.player-timeline__salary
+							each bo, idx in entry.buyOuts
+								if idx > 0
+									| /
+								- var recovered = entry.salary - bo.amount
+								| +#{formatMoney(recovered)}
+							if entry.endYear
+								|  · #{formatContractYears(entry.startYear, entry.endYear)}
+					else if entry.salary
+						+timelineSalary(entry)
+				else if entry.type === 'fa-pickup'
+					span Signed by #{entry.regime}
+					+timelineSalary(entry)
+				else if entry.type === 'expansion-draft-protect'
+					span Protected from expansion draft by #{entry.regime}
+					if entry.rfaRights
+						span.player-timeline__rfa  (RFA)
+				else if entry.type === 'expansion-draft-select'
+					if entry.fromRegime
+						span Selected from #{entry.fromRegime} in expansion draft by #{entry.regime}
+					else
+						span Selected in expansion draft by #{entry.regime}
+					if entry.pick
+						span.player-timeline__pick  · Pick #{entry.pick}
+					if entry.rfaRights
+						span.player-timeline__rfa  (RFA)
+				else if entry.type === 'auction-ufa'
+					span Won at auction by #{entry.regime}
+					+timelineSalary(entry)
+				else if entry.type === 'auction-rfa-matched'
+					span RFA matched by #{entry.regime}
+					+timelineSalary(entry)
+				else if entry.type === 'auction-rfa-unmatched'
+					span RFA not matched, signed by #{entry.regime}
+					+timelineSalary(entry)
+				else if entry.type === 'rfa-rights-conversion'
+					span Became restricted free agent under #{entry.regime}
+				else if entry.type === 'rfa-rights-lapsed'
+					span RFA rights lapsed
+					if entry.regime
+						span.text-muted  (held by #{entry.regime})
+				else if entry.type === 'contract'
+					span Contract set by #{entry.regime}
+					+timelineSalary(entry)
+				else if entry.type === 'contract-expiry'
+					span Became unrestricted free agent
+				else if entry.type === 'rfa-unknown'
+					span RFA outcome unknown
+					if entry.regime
+						|  (#{entry.regime})
+				else
+					span= entry.type
+			if showDate
+				div.player-timeline__date= formatDateMedium(entry.timestamp)
+

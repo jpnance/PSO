@@ -11,3 +11,4 @@ public/h2h/*
 public/history/*
 public/simulator/*
 public/trade/*
+tests/snapshot/out/
