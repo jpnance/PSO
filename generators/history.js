@@ -48,7 +48,7 @@ var leaders = [
 	},
 	{
 		description: 'Regular Season Winning Percentage',
-		promise: Leaders.RegularSeasonWinningPercentage.find().sort({ value: -1 })
+		promise: Leaders.RegularSeasonWinningPercentage.find().sort({ value: -1 }).then((regimes) => regimes.map((regime) => ({ _id: regime._id, value: regime.value.toFixed(3) })))
 	},
 	{
 		description: 'Weekly Scoring Titles',
