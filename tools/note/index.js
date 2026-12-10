@@ -390,7 +390,6 @@ Promise.all(dataPromises).then(function(values) {
 	var outroNextWeek = (week != 18) ? 'next week' : 'very soon';
 
 	bullet(0, 'Plugs');
-	bullet(1, 'Slash Scuttlebot');
 	bullet(1, 'Websites');
 	bullet(1, 'And that is it');
 	bullet(1, 'For ' + (cohost || 'COHOST') + ', I am Patrick. Good luck with your fantasy in ' + outroWeek + '! We will talk to you ' + outroNextWeek + '!');
