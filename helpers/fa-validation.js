@@ -86,39 +86,25 @@ async function checkCooldown(playerId, franchiseId, pickupTime, transactionType)
  * @param {number} season - The current season
  * @param {number} bidAmount - The FAAB bid amount
  * @param {Array<ObjectId>} [dropPlayerIds] - Players being dropped in same transaction
+ * @param {Object} [roster] - Projected playerId -> contract map. Skips contract lookups.
+ * @param {number|null} [projectedAvailable] - Projected available budget. Skips the budget lookup.
  * @returns {Promise<{valid: boolean, reason?: string, available?: number, effectiveAvailable?: number}>}
  */
-async function checkBudget(franchiseId, season, bidAmount, dropPlayerIds) {
+async function checkBudget(franchiseId, season, bidAmount, dropPlayerIds, roster, projectedAvailable) {
 	dropPlayerIds = dropPlayerIds || [];
-	
-	var budget = await Budget.findOne({ franchiseId: franchiseId, season: season }).lean();
-	if (!budget) {
+
+	var available = projectedAvailable;
+	if (!roster) {
+		var budget = await Budget.findOne({ franchiseId: franchiseId, season: season }).lean();
+		if (!budget) {
+			return { valid: false, reason: 'No budget found for franchise' };
+		}
+		available = budget.available;
+	} else if (available == null) {
 		return { valid: false, reason: 'No budget found for franchise' };
 	}
-	
-	var available = budget.available;
-	var recoveryFromDrops = 0;
-	
-	// Calculate cap recovery from drops
-	for (var i = 0; i < dropPlayerIds.length; i++) {
-		var contract = await Contract.findOne({
-			playerId: dropPlayerIds[i],
-			franchiseId: franchiseId,
-			endYear: { $gte: season }
-		}).lean();
-		
-		if (contract) {
-			var salary = contract.salary || 0;
-			var startYear = contract.startYear;
-			var endYear = contract.endYear;
-			
-			// Calculate buyout for current season
-			var buyout = getTransactionService().computeBuyOutForSeason(salary, startYear, endYear, season, season);
-			
-			// Recovery = salary - buyout
-			recoveryFromDrops += (salary - buyout);
-		}
-	}
+
+	var recoveryFromDrops = await recoveryFromDropIds(dropPlayerIds, franchiseId, season, roster);
 	
 	var effectiveAvailable = available + recoveryFromDrops;
 	
@@ -140,14 +126,59 @@ async function checkBudget(franchiseId, season, bidAmount, dropPlayerIds) {
 }
 
 /**
+ * Cap recovered this season by cutting a contract.
+ * Pending contracts (no end year) recover nothing, matching the budget query.
+ */
+function recoveryForContract(contract, season) {
+	if (!contract || contract.endYear == null || contract.endYear < season) return 0;
+	var salary = contract.salary || 0;
+	var buyout = getTransactionService().computeBuyOutForSeason(
+		salary, contract.startYear, contract.endYear, season, season
+	);
+	return salary - buyout;
+}
+
+/**
+ * Sum cap recovered by dropping these players.
+ * When `roster` is set, contracts come from that map instead of the database.
+ */
+async function recoveryFromDropIds(dropPlayerIds, franchiseId, season, roster) {
+	var recovery = 0;
+	for (var i = 0; i < dropPlayerIds.length; i++) {
+		var contract = null;
+		if (roster) {
+			var playerId = dropPlayerIds[i];
+			contract = playerId ? roster[playerId.toString()] : null;
+		} else {
+			contract = await Contract.findOne({
+				playerId: dropPlayerIds[i],
+				franchiseId: franchiseId,
+				endYear: { $gte: season }
+			}).lean();
+		}
+		recovery += recoveryForContract(contract, season);
+	}
+	return recovery;
+}
+
+/**
  * Check if a franchise actually owns a player (for drop validation).
- * 
+ *
  * @param {ObjectId} franchiseId - The franchise
  * @param {ObjectId} playerId - The player
  * @param {number} season - The current season
+ * @param {Object} [roster] - Projected playerId -> contract map. Skips the database.
  * @returns {Promise<{valid: boolean, reason?: string}>}
  */
-async function checkOwnership(franchiseId, playerId, season) {
+async function checkOwnership(franchiseId, playerId, season, roster) {
+	if (roster) {
+		var projected = playerId ? roster[playerId.toString()] : null;
+		if (!projected) {
+			return { valid: false, reason: 'Franchise does not own this player' };
+		}
+		return { valid: true, contract: projected };
+	}
+
 	var contract = await Contract.findOne({
 		playerId: playerId,
 		franchiseId: franchiseId,
@@ -173,32 +204,38 @@ async function checkOwnership(franchiseId, playerId, season) {
  * @param {ObjectId} franchiseId - The franchise
  * @param {number} season - The current season
  * @param {number} [dropCount=0] - Number of players being dropped in same transaction
+ * @param {number} [addCount=1] - Number of players being added
+ * @param {number} [currentRosterSizeOverride] - Skip the database count when projecting a batch
  * @returns {Promise<{valid: boolean, reason?: string, currentSize?: number}>}
  */
-async function checkRosterSpace(franchiseId, season, dropCount) {
+async function checkRosterSpace(franchiseId, season, dropCount, addCount, currentRosterSizeOverride) {
 	dropCount = dropCount || 0;
+	addCount = addCount == null ? 1 : addCount;
 	var LeagueConfig = require('../models/LeagueConfig');
 	var ROSTER_LIMIT = LeagueConfig.ROSTER_LIMIT;
-	
-	var currentRosterSize = await Contract.countDocuments({
-		franchiseId: franchiseId,
-		$or: [
-			{ endYear: { $gte: season } },
-			{ endYear: null, salary: { $ne: null } }  // pending contracts
-		]
-	});
-	
-	var effectiveSize = currentRosterSize - dropCount;
-	
-	if (effectiveSize >= ROSTER_LIMIT) {
+
+	var currentRosterSize = currentRosterSizeOverride;
+	if (currentRosterSize == null) {
+		currentRosterSize = await Contract.countDocuments({
+			franchiseId: franchiseId,
+			$or: [
+				{ endYear: { $gte: season } },
+				{ endYear: null, salary: { $ne: null } }  // pending contracts
+			]
+		});
+	}
+
+	var resultingSize = currentRosterSize - dropCount + addCount;
+
+	if (resultingSize > ROSTER_LIMIT) {
 		return {
 			valid: false,
-			reason: 'Roster is full (' + currentRosterSize + '/' + ROSTER_LIMIT + 
-				', ' + dropCount + ' drops)',
+			reason: 'Roster is full (' + currentRosterSize + '/' + ROSTER_LIMIT +
+				', ' + dropCount + ' drops, ' + addCount + ' adds)',
 			currentSize: currentRosterSize
 		};
 	}
-	
+
 	return { valid: true, currentSize: currentRosterSize };
 }
 
@@ -213,33 +250,41 @@ async function checkRosterSpace(franchiseId, season, dropCount) {
  * @param {number} [opts.bidAmount] - FAAB bid (for waiver type)
  * @param {string} opts.transactionType - 'waiver' or 'free_agent'
  * @param {Date} opts.timestamp - Transaction timestamp
+ * @param {Object} [opts.roster] - Projected playerId -> contract map for this franchise
+ * @param {number|null} [opts.available] - Projected available budget. Used only with opts.roster.
  * @returns {Promise<{valid: boolean, errors: string[]}>}
  */
 async function validateTransaction(opts) {
 	var errors = [];
 	var adds = opts.adds || [];
 	var drops = opts.drops || [];
-	
+	var roster = opts.roster || null;
+	var rosterSize = roster ? Object.keys(roster).length : null;
+
 	// Check ownership for all drops
 	for (var i = 0; i < drops.length; i++) {
-		var ownership = await checkOwnership(opts.franchiseId, drops[i].playerId, opts.season);
+		var ownership = await checkOwnership(opts.franchiseId, drops[i].playerId, opts.season, roster);
 		if (!ownership.valid) {
 			errors.push('Drop validation failed: ' + ownership.reason);
 		}
 	}
-	
-	// Check roster space for adds
+
+	// Check roster space for adds. Count every add, not just whether one slot is open.
 	if (adds.length > 0) {
-		var rosterCheck = await checkRosterSpace(opts.franchiseId, opts.season, drops.length);
+		var rosterCheck = await checkRosterSpace(
+			opts.franchiseId, opts.season, drops.length, adds.length, rosterSize
+		);
 		if (!rosterCheck.valid) {
 			errors.push('Roster space: ' + rosterCheck.reason);
 		}
 	}
-	
+
 	// Check budget for FAAB bids
 	if (opts.transactionType === 'waiver' && opts.bidAmount > 0) {
 		var dropPlayerIds = drops.map(function(d) { return d.playerId; });
-		var budgetCheck = await checkBudget(opts.franchiseId, opts.season, opts.bidAmount, dropPlayerIds);
+		var budgetCheck = await checkBudget(
+			opts.franchiseId, opts.season, opts.bidAmount, dropPlayerIds, roster, opts.available
+		);
 		if (!budgetCheck.valid) {
 			errors.push('Budget: ' + budgetCheck.reason);
 		}
@@ -264,11 +309,48 @@ async function validateTransaction(opts) {
 	};
 }
 
+/**
+ * Apply a validated claim to an in-memory franchise state.
+ * Drops free their recovered cap, then each add costs `bidAmount` (or $1).
+ * Mutates `state.roster` and `state.available`.
+ *
+ * @param {{roster: Object, available: number|null}} state
+ * @param {{adds: Array, drops: Array, bidAmount: number}} txn
+ * @param {number} season
+ */
+function applyProjectedTransaction(state, txn, season) {
+	var drops = txn.drops || [];
+	var adds = txn.adds || [];
+
+	for (var i = 0; i < drops.length; i++) {
+		var dropId = drops[i].playerId;
+		var key = dropId ? dropId.toString() : null;
+		if (!key) continue;
+		if (state.available != null) {
+			state.available += recoveryForContract(state.roster[key], season);
+		}
+		delete state.roster[key];
+	}
+
+	var salaryEach = txn.bidAmount || 1;
+	for (var j = 0; j < adds.length; j++) {
+		var addId = adds[j].playerId;
+		if (!addId) continue;
+		state.roster[addId.toString()] = {
+			salary: salaryEach,
+			startYear: null,
+			endYear: season
+		};
+		if (state.available != null) state.available -= salaryEach;
+	}
+}
+
 module.exports = {
 	findLastDrop: findLastDrop,
 	checkCooldown: checkCooldown,
 	checkBudget: checkBudget,
 	checkOwnership: checkOwnership,
 	checkRosterSpace: checkRosterSpace,
-	validateTransaction: validateTransaction
+	validateTransaction: validateTransaction,
+	applyProjectedTransaction: applyProjectedTransaction
 };

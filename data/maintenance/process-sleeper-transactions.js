@@ -7,8 +7,10 @@
  * 1. Fetches transactions from Sleeper for current + previous week
  * 2. Filters to waiver (FAAB) and free_agent types
  * 3. Skips transactions the commissioner has ruled on (ignored/replaced)
- * 4. Validates each transaction against PSO state; if any fail, nothing is
- *    processed and the failures are recorded as blocked (alerting once each)
+ * 4. Sorts unprocessed transactions by status_updated (when Sleeper completed
+ *    them) and validates each against a running roster and budget, so earlier
+ *    drops in the batch free space and cap. If any fail, nothing is processed
+ *    and the failures are recorded as blocked (alerting once each)
  * 5. Simulates processing to predict final roster state
  * 6. Compares predicted state against actual Sleeper rosters
  * 7. If match: processes transactions for real
@@ -26,6 +28,7 @@ var mongoose = require('mongoose');
 var Transaction = require('../../models/Transaction');
 var SleeperReview = require('../../models/SleeperReview');
 var Contract = require('../../models/Contract');
+var Budget = require('../../models/Budget');
 var Player = require('../../models/Player');
 var Franchise = require('../../models/Franchise');
 var Regime = require('../../models/Regime');
@@ -146,6 +149,11 @@ function transformTransaction(sleeperTxn, lookups, config) {
 	}
 	
 	var timestamp = sleeperHelper.getEffectiveTimestamp(sleeperTxn, config.faab);
+
+	// Execution order follows status_updated (when the move completed).
+	// `created` is when a waiver bid was entered, which can be days earlier.
+	// Fall back to it only when Sleeper omitted status_updated.
+	var statusUpdated = sleeperTxn.status_updated || sleeperTxn.created || 0;
 	
 	// Get bid amount for waiver transactions
 	var bidAmount = 0;
@@ -161,14 +169,58 @@ function transformTransaction(sleeperTxn, lookups, config) {
 		drops: drops,
 		bidAmount: bidAmount,
 		timestamp: timestamp,
+		statusUpdated: statusUpdated,
 		raw: sleeperTxn
+	};
+}
+
+/**
+ * Oldest completed move first. Ties break on Sleeper's transaction id.
+ * Do not sort on `timestamp`: waiver times are snapped to noon ET, which
+ * can place a same-day drop after bids that actually ran later.
+ */
+function compareByProcessedTime(a, b) {
+	if (a.statusUpdated !== b.statusUpdated) return a.statusUpdated - b.statusUpdated;
+	var aId = String(a.sleeperTransactionId);
+	var bId = String(b.sleeperTransactionId);
+	if (aId.length !== bId.length) return aId.length - bId.length;
+	if (aId < bId) return -1;
+	if (aId > bId) return 1;
+	return 0;
+}
+
+/**
+ * Roster and available budget for one franchise, before this batch is written.
+ */
+async function loadFranchiseState(franchiseId, season) {
+	var contracts = await Contract.find({
+		franchiseId: franchiseId,
+		$or: [
+			{ endYear: { $gte: season } },
+			{ endYear: null, salary: { $ne: null } }  // pending contracts
+		]
+	}).lean();
+
+	var roster = {};
+	contracts.forEach(function(c) {
+		roster[c.playerId.toString()] = {
+			salary: c.salary || 0,
+			startYear: c.startYear,
+			endYear: c.endYear
+		};
+	});
+
+	var budget = await Budget.findOne({ franchiseId: franchiseId, season: season }).lean();
+	return {
+		roster: roster,
+		available: budget ? budget.available : null
 	};
 }
 
 /**
  * Validate a transformed transaction
  */
-async function validateTransaction(txn, season) {
+async function validateTransaction(txn, season, state) {
 	var errors = [];
 	
 	// Check for unknown players
@@ -202,7 +254,9 @@ async function validateTransaction(txn, season) {
 		drops: txn.drops,
 		bidAmount: txn.bidAmount,
 		transactionType: txn.type,
-		timestamp: txn.timestamp
+		timestamp: txn.timestamp,
+		roster: state ? state.roster : null,
+		available: state ? state.available : null
 	});
 	
 	return validation;
@@ -399,7 +453,7 @@ async function main() {
 	});
 	
 	// Transform and filter already-processed
-	var toProcess = [];
+	var candidates = [];
 	var blocked = [];
 	var skipped = { processed: 0, ruled: 0, invalid: 0, commissioner: 0 };
 	
@@ -426,22 +480,40 @@ async function main() {
 			continue;
 		}
 		
-		// Transform
 		var txn = transformTransaction(sleeperTxn, lookups, config);
-		
-		// Validate
-		var validation = await validateTransaction(txn, season);
+		txn.review = review;
+		candidates.push(txn);
+	}
+
+	candidates.sort(compareByProcessedTime);
+
+	var stateByFranchise = {};
+	for (var c = 0; c < candidates.length; c++) {
+		if (!candidates[c].franchise) continue;
+		var seedId = candidates[c].franchise._id.toString();
+		if (!stateByFranchise[seedId]) {
+			stateByFranchise[seedId] = await loadFranchiseState(candidates[c].franchise._id, season);
+		}
+	}
+
+	var toProcess = [];
+	for (var j = 0; j < candidates.length; j++) {
+		var txn = candidates[j];
+		var state = txn.franchise ? stateByFranchise[txn.franchise._id.toString()] : null;
+
+		var validation = await validateTransaction(txn, season, state);
 		if (!validation.valid) {
 			skipped.invalid++;
 			console.log('VALIDATION FAILED: ' + txn.sleeperTransactionId);
 			console.log(formatTransaction(txn, lookups));
 			console.log('  Errors: ' + validation.errors.join('; '));
 			console.log('');
-			
-			blocked.push({ txn: txn, errors: validation.errors, review: review });
+
+			blocked.push({ txn: txn, errors: validation.errors, review: txn.review });
 			continue;
 		}
-		
+
+		if (state) faValidation.applyProjectedTransaction(state, txn, season);
 		toProcess.push(txn);
 	}
 	
@@ -500,10 +572,9 @@ async function main() {
 		return;
 	}
 	
-	// Sort by timestamp (oldest first)
-	toProcess.sort(function(a, b) {
-		return a.timestamp - b.timestamp;
-	});
+	// toProcess is already in status_updated order. Do not re-sort by the
+	// noon-anchored timestamp; that clock is only what we store on the
+	// PSO transaction.
 	
 	// === DRY-RUN RECONCILIATION ===
 	// Simulate all transactions and compare against Sleeper rosters
